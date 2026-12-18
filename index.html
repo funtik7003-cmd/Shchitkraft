@@ -530,6 +530,15 @@ body.focus.chrome-hidden #toasts{top:40px}
 }
 @media (max-width:380px){.wiz-grid.brands{grid-template-columns:1fr}#topBar .scene-chip b{display:none}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+#facadeSvg{flex:none;margin:auto;transition:none}
+#svgWrap.zoomed{cursor:grab}#svgWrap.zoomed.panning{cursor:grabbing}
+#zoomFab{position:absolute;right:10px;bottom:calc(var(--dockH,30px) + var(--selH,0px) + 10px);z-index:26;display:flex;align-items:center;gap:2px;padding:3px;border-radius:11px;background:var(--glass);backdrop-filter:blur(14px);border:1px solid var(--border2);box-shadow:var(--shadow-sm);transition:bottom .2s}
+#zoomFab button{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:var(--text);font-weight:800;font-size:15px;transition:.14s}
+#zoomFab button:hover{background:var(--surface3);color:var(--accent-text)}
+#zoomFab .zf-pct{min-width:44px;width:auto;padding:0 6px;font-size:11px;font-family:ui-monospace,monospace;color:var(--accent-text)}
+.free-slot{fill:rgba(255,176,32,.04);stroke:rgba(255,176,32,.42);stroke-width:.8;stroke-dasharray:3 2;cursor:pointer;transition:fill .14s,stroke .14s}
+.free-slot:hover{fill:rgba(255,176,32,.16);stroke:#FFB020;stroke-width:1.2}
+@media (max-width:1100px){#zoomFab button{width:38px;height:38px;font-size:17px}}
 </style>
 </head>
 <body>
@@ -612,6 +621,7 @@ body.focus.chrome-hidden #toasts{top:40px}
    <div id="svgWrap"></div>
    <div id="hintBar" role="status"><span class="hb-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5h.01"/></svg></span><span id="hintText"></span><button class="btn btn-xs" data-act="mode-cancel">Отмена</button></div>
    <div id="selBar"></div>
+   <div id="zoomFab" role="group" aria-label="Масштаб"><button data-act="zoom-out" title="Отдалить (−)" aria-label="Отдалить">−</button><button class="zf-pct" id="zoomFabLbl" data-act="fit" title="Вписать щит в экран">100%</button><button data-act="zoom-in" title="Приблизить (+)" aria-label="Приблизить">+</button></div>
    <div id="bottomDock">
     <button id="dockHandle" data-act="dock-toggle" aria-expanded="false" title="Панель инструментов — прокручивается по горизонтали">
      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="m6 15 6-6 6 6"/></svg>
@@ -937,9 +947,67 @@ function poleLabel(d,p){const it=catItem(d);const n=contactCount(d);
  return '1'}
 const railsOf=p=>p.rails;
 const railOf=dev=>railsOf(P()).find(r=>r.id===dev.railId)||railsOf(P())[0];
-function railDevices(rid){return P().devices.filter(d=>d.railId===rid&&catItem(d).mount==='din').sort((a,b)=>a.order-b.order)}
-function occupancy(rid){const ds=railDevices(rid);const used=ds.reduce((s,d)=>s+widthOf(d),0);const r=railsOf(P()).find(x=>x.id===rid);return{used,free:(r?r.size:0)-used,ds}}
-function deviceSlot(dev){let s=0;for(const d of railDevices(dev.railId)){if(d.uid===dev.uid)return s;s+=widthOf(d)}return s}
+function ensureSlots(p){
+ if(!p||!Array.isArray(p.rails))return;
+ p.rails.forEach(r=>{
+  const ds=p.devices.filter(d=>d.railId===r.id&&catItem(d).mount==="din")
+   .sort((a,b)=>(typeof a.slot==="number"?a.slot:a.order??999)-(typeof b.slot==="number"?b.slot:b.order??999));
+  const occ=[];
+  ds.forEach(d=>{
+   const w=widthOf(d);
+   const hasNum=typeof d.slot==="number"&&!isNaN(d.slot)&&d.slot>=0;
+   const fits=s=>s>=0&&s+w<=r.size&&!occ.some(([a,b])=>s<b&&s+w>a);
+   let sl=hasNum?Math.round(d.slot):-1;
+   if(!hasNum||!fits(sl)){
+    sl=-1;
+    for(let s=0;s<=r.size-w;s++){if(fits(s)){sl=s;break}}
+    if(sl<0){sl=occ.length?Math.max(...occ.map(x=>x[1])):0}
+   }
+   d.slot=sl;d.order=sl;occ.push([sl,sl+w]);
+  });
+ });
+}
+function railDevices(rid){
+ return P().devices.filter(d=>d.railId===rid&&catItem(d).mount==="din")
+  .sort((a,b)=>(typeof a.slot==="number"?a.slot:(a.order||0))-(typeof b.slot==="number"?b.slot:(b.order||0)));
+}
+function slotIntervals(rid,exclude=[]){
+ const ex=new Set(exclude);
+ return railDevices(rid).filter(d=>!ex.has(d.uid)).map(d=>{
+  const s=deviceSlot(d);return{uid:d.uid,start:s,end:s+widthOf(d)};
+ }).sort((a,b)=>a.start-b.start);
+}
+function canPlaceAt(rid,slot,w,exclude=[]){
+ const r=railsOf(P()).find(x=>x.id===rid);if(!r)return false;
+ if(slot<0||slot+w>r.size)return false;
+ const ivs=slotIntervals(rid,exclude);
+ return !ivs.some(iv=>slot<iv.end&&slot+w>iv.start);
+}
+function findFreeSlot(rid,w,prefer=0,exclude=[]){
+ const r=railsOf(P()).find(x=>x.id===rid);if(!r||w>r.size)return -1;
+ const base=clamp(Math.round(prefer),0,r.size-w);
+ for(let d=0;d<=r.size;d++){
+  if(base+d<=r.size-w&&canPlaceAt(rid,base+d,w,exclude))return base+d;
+  if(d>0&&base-d>=0&&canPlaceAt(rid,base-d,w,exclude))return base-d;
+ }
+ return -1;
+}
+function resetDevWires(uids){
+ const set=new Set(uids);
+ (P().wires||[]).forEach(w=>{
+  if(set.has(w.from.uid)||set.has(w.to.uid)){w.offX=0;w.offY=0;}
+ });
+}
+function occupancy(rid){
+ const ds=railDevices(rid);
+ const used=ds.reduce((s,d)=>s+widthOf(d),0);
+ const r=railsOf(P()).find(x=>x.id===rid);
+ return{used,free:(r?r.size:0)-used,ds};
+}
+function deviceSlot(dev){
+ if(typeof dev.slot==="number"&&!isNaN(dev.slot))return dev.slot;
+ let s=0;for(const d of railDevices(dev.railId)){if(d.uid===dev.uid)return s;s+=widthOf(d)}return s;
+}
 function cabinet(){const p=P();return CABINETS.find(c=>c.id===(p&&p.cabinetId))||CABINETS[1]}
 function save(){try{localStorage.setItem(LS_KEY,JSON.stringify({version:7,projects:state.projects,activeId:state.activeId}));const t=new Date();const el=$('#stSaveText');if(el)el.textContent='Сохранено '+String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');const sv=$('#stSave');if(sv){sv.classList.add('saving');setTimeout(()=>sv.classList.remove('saving'),700)}}catch(e){}}
 const saveSoon=debounce(save,450);
@@ -953,12 +1021,12 @@ function normalizeWire(w){
  return w}
 function loadState(){
  let raw=null;
- for(const k of [LS_KEY,'shchitcraft.v6','shchitcraft.v5','shchitcraft.v4']){try{const r=JSON.parse(localStorage.getItem(k));if(r&&Array.isArray(r.projects)&&r.projects.length){raw=r;break}}catch(e){}}
+ for(const k of [LS_KEY,"shchitcraft.v6","shchitcraft.v5","shchitcraft.v4"]){try{const r=JSON.parse(localStorage.getItem(k));if(r&&Array.isArray(r.projects)&&r.projects.length){raw=r;break}}catch(e){}}
  if(raw){state.projects=raw.projects;state.activeId=raw.activeId||raw.projects[0].id;
-  state.projects.forEach(p=>{if(!p.wires)p.wires=[];p.wires.forEach(normalizeWire)})}
+  state.projects.forEach(p=>{if(!p.wires)p.wires=[];p.wires.forEach(normalizeWire);ensureSlots(p);ensureSlots(p)})}
  try{const p=JSON.parse(localStorage.getItem(LS_PREFS));if(p){if(p.theme)state.ui.theme=p.theme;if(p.sound!==undefined)state.ui.sound=p.sound;if(p.focus!==undefined)state.ui.focus=p.focus}}catch(e){}
  if(isMobile())state.ui.focus=true;
- if(!state.projects.length){const demo=buildProject(defaultAnswers('Квартира'),'Демо · Квартира ABB');state.activeId=demo.id;return true}
+ if(!state.projects.length){const demo=buildProject(defaultAnswers("Квартира"),"Демо · Квартира ABB");state.activeId=demo.id;return true}
  return false}
 function pushUndo(label){const p=P();if(!p)return;undoStack.push({label,snap:JSON.stringify(p)});if(undoStack.length>25)undoStack.shift()}
 function undo(){const u=undoStack.pop();if(!u){toast('Нечего отменять','info');return}const r=JSON.parse(u.snap);const i=state.projects.findIndex(p=>p.id===r.id);if(i>=0)state.projects[i]=r;state.activeId=r.id;if(state.ui.sel&&!D(state.ui.sel))state.ui.sel=null;if(state.ui.selWire&&!W(state.ui.selWire))state.ui.selWire=null;state.ui.swapPending=null;emit('structure');saveSoon();toast('Отменено: '+esc(u.label),'ok')}
@@ -979,6 +1047,37 @@ function defaultName(it,o){const k=it.kind;
  if(k==='meter1'||k==='meter3')return 'Учёт электроэнергии';if(k==='psu')return 'Питание '+(it.uout||12)+' В';
  if(k==='busbar')return 'Шина '+(it.busType||'N');return it.name}
 function addDevice(catId,opts={}){
+ const p=P();const it=catId==="custom"?opts.customItem:CATALOG.find(c=>c.id===catId);
+ if(!it){toast("Прибор не найден","err");return null}
+ if(it.mount==="info"){openCabinet();return null}
+ pushUndo("добавление "+it.name);
+ const dev=makeDevice(catId,opts);
+ if(p.answers.phases===3&&(it.kind==="mcb"||it.kind==="rcbo")&&dev.o.role!=="main"){const g=p.devices.filter(d=>{const k=catItem(d).kind;return(k==="mcb"||k==="rcbo")&&d.o.role!=="main"});dev.o.phase=PHASES[g.length%3].id}
+ else if(p.answers.phases===1)dev.o.phase=p.answers.phaseColor||"brown";
+ if((it.kind==="mcb"||it.kind==="rcbo")&&!(opts.o&&opts.o.role)){if(!p.devices.some(d=>catItem(d).kind==="mcb"&&d.o.role==="main")&&it.kind==="mcb")dev.o.role="main"}
+ if(dev.o.role==="main"){dev.o.parent=null;dev.o.name="Ввод"}
+ if(it.mount==="din"){
+  const w=widthOf(dev);
+  let rail=opts.railId?railsOf(p).find(r=>r.id===opts.railId):null;
+  let slot=-1;
+  if(rail&&opts.slot!=null&&canPlaceAt(rail.id,opts.slot,w))slot=opts.slot;
+  if(rail&&slot<0)slot=findFreeSlot(rail.id,w,0);
+  if(slot<0){for(const r of railsOf(p)){const s=findFreeSlot(r.id,w,0);if(s>=0){rail=r;slot=s;break}}}
+  if(slot<0){
+   const rCompact=railsOf(p).find(r=>occupancy(r.id).free>=w);
+   if(rCompact){
+    let acc=0;railDevices(rCompact.id).forEach(d=>{d.slot=acc;d.order=acc;acc+=widthOf(d)});
+    rail=rCompact;slot=acc;
+   }
+  }
+  if(!rail||slot<0){undoStack.pop();toast("Недостаточно места: нужно "+w+" мод (1 мод = 18 мм).","err",{action:{label:"Увеличить корпус",fn:openCabinet}});S.err();return null}
+  dev.railId=rail.id;dev.slot=slot;dev.order=slot;
+ }
+ p.devices.push(dev);state.ui.sel=dev.uid;state.ui.selWire=null;
+ emit("structure");saveSoon();S.place();
+ const pos=it.mount==="din"?("ряд "+(railsOf(p).findIndex(r=>r.id===dev.railId)+1)+", слот "+(deviceSlot(dev)+1)+"–"+(deviceSlot(dev)+widthOf(dev))):it.mount==="plate"?(it.busType==="N"?"низ щита, во всю ширину":"верх щита, во всю ширину"):it.mount==="door"?"дверца":it.mount==="comb"?"клеммы ряда":"на кабель";
+ toast("<b>"+esc(dev.o.desig||it.name)+"</b> добавлен · "+esc(pos),"ok");
+ return dev}){
  const p=P();const it=catId==='custom'?opts.customItem:CATALOG.find(c=>c.id===catId);
  if(!it){toast('Прибор не найден','err');return null}
  if(it.mount==='info'){openCabinet();return null}
@@ -1010,35 +1109,95 @@ function removeDevices(uids){
  if(uids.includes(state.ui.swapPending))state.ui.swapPending=null;
  emit('structure');saveSoon();S.pop();
  toast('Удалено: '+esc(names.join(', ')),'info',{action:{label:'Отменить',fn:undo}})}
-function fitsAt(rail,dev){const occ=occupancy(rail.id);const self=dev.railId===rail.id?widthOf(dev):0;return occ.free+self>=widthOf(dev)}
-function normalizeOrders(){P().rails.forEach(r=>railDevices(r.id).forEach((d,i)=>d.order=i))}
-function moveDevice(u,rid,slot){
+function fitsAt(rail,dev){
+ return findFreeSlot(rail.id,widthOf(dev),deviceSlot(dev),[dev.uid])!==-1||(occupancy(rail.id).free+(dev.railId===rail.id?widthOf(dev):0)>=widthOf(dev));
+}
+function normalizeOrders(){
+ P().rails.forEach(r=>railDevices(r.id).forEach(d=>{d.order=deviceSlot(d)}));
+}
+function moveDevice(u,rid,slot,opts={}){
  const dev=D(u);if(!dev)return false;const p=P();const rail=railsOf(p).find(r=>r.id===rid);if(!rail)return false;
- if(!fitsAt(rail,dev)){toast('Не помещается: ряд '+(railsOf(p).indexOf(rail)+1)+' — свободно '+Math.max(0,occupancy(rail.id).free)+' мод, нужно '+widthOf(dev),'err',{action:{label:'Увеличить корпус',fn:openCabinet}});S.err();return false}
- pushUndo('перестановка');
- const target=railDevices(rid).filter(d=>d.uid!==u);
- let acc=0,idx=target.length;
- for(let i=0;i<target.length;i++){if(slot<acc+widthOf(target[i])/2){idx=i;break}acc+=widthOf(target[i])}
- target.splice(idx,0,dev);dev.railId=rid;target.forEach((d,i)=>d.order=i);
+ const w=widthOf(dev);
+ let target=clamp(Math.round(slot),0,Math.max(0,rail.size-w));
+ let compactPlan=null;
+ if(!canPlaceAt(rid,target,w,[u])){
+  if(opts&&opts.exact){toast("Слот занят — выберите свободное место или режим «⇄ Обмен»","warn");S.err();return false}
+  const near=findFreeSlot(rid,w,target,[u]);
+  if(near>=0){target=near}
+  else if(occupancy(rid).free+(dev.railId===rid?w:0)>=w){
+   const others=railDevices(rid).filter(d=>d.uid!==u);
+   let idx=others.length;
+   for(let i=0;i<others.length;i++){if(target<deviceSlot(others[i])+widthOf(others[i])/2){idx=i;break}}
+   others.splice(idx,0,dev);
+   compactPlan=others;
+  }else{
+   toast("Не помещается: ряд "+(railsOf(p).indexOf(rail)+1)+" — свободно "+Math.max(0,occupancy(rid).free)+" мод, нужно "+w,"err",{action:{label:"Увеличить корпус",fn:openCabinet}});S.err();return false;
+  }
+ }
+ pushUndo("перестановка");
+ dev.railId=rid;
+ if(compactPlan){let acc=0;compactPlan.forEach(d=>{d.slot=acc;d.order=acc;acc+=widthOf(d)});}
+ else{dev.slot=target;dev.order=target;}
  normalizeOrders();
- emit('structure');saveSoon();S.place();return true}
+ resetDevWires([u]);
+ emit("structure");saveSoon();S.place();return true}
 /* обмен содержимого щита местами */
 function swapDevices(aUid,bUid){
  const p=P();const A=D(aUid),B=D(bUid);
  if(!A||!B||A.uid===B.uid)return false;
- if(catItem(A).mount!=='din'||catItem(B).mount!=='din'){toast('Менять местами можно аппараты на DIN-рейках','warn');S.err();return false}
- pushUndo('обмен аппаратов');
- const sa={r:A.railId,o:A.order},sb={r:B.railId,o:B.order};
- A.railId=sb.r;A.order=sb.o;B.railId=sa.r;B.order=sa.o;
+ if(catItem(A).mount!=="din"||catItem(B).mount!=="din"){toast("Менять местами можно аппараты на DIN-рейках","warn");S.err();return false}
+ pushUndo("обмен аппаратов");
+ const sa={r:A.railId,s:deviceSlot(A)},sb={r:B.railId,s:deviceSlot(B)};
+ const wa=widthOf(A),wb=widthOf(B);
+ A.railId=sb.r;B.railId=sa.r;
+ let slotA=clamp(sb.s,0,Math.max(0,(railsOf(p).find(x=>x.id===sb.r)?.size||12)-wa));
+ let slotB=clamp(sa.s,0,Math.max(0,(railsOf(p).find(x=>x.id===sa.r)?.size||12)-wb));
+ let ok=canPlaceAt(sb.r,slotA,wa,[aUid,bUid])&&canPlaceAt(sa.r,slotB,wb,[aUid,bUid]);
+ if(ok&&sb.r===sa.r&&slotA<slotB+wb&&slotA+wa>slotB)ok=false;
+ if(!ok){
+  const fa=findFreeSlot(sb.r,wa,sb.s,[aUid,bUid]);
+  if(fa>=0){
+   A.slot=fa;A.order=fa;
+   const fb=findFreeSlot(sa.r,wb,sa.s,[bUid]);
+   if(fb>=0){slotA=fa;slotB=fb;ok=true}
+  }
+ }
+ if(!ok){
+  const rA=railsOf(p).find(x=>x.id===sb.r),rB=railsOf(p).find(x=>x.id===sa.r);
+  if(occupancy(rA.id).free>=0&&occupancy(rB.id).free>=0){
+   [rA.id,rB.id].forEach((rid,idx)=>{if(idx===1&&rA.id===rB.id)return;let acc=0;railDevices(rid).forEach(d=>{d.slot=acc;d.order=acc;acc+=widthOf(d)})});
+   ok=true;
+  }
+ }else{A.slot=slotA;A.order=slotA;B.slot=slotB;B.order=slotB;}
+ if(!ok||p.rails.some(r=>occupancy(r.id).free<0)){
+  A.railId=sa.r;A.slot=sa.s;A.order=sa.s;B.railId=sb.r;B.slot=sb.s;B.order=sb.s;normalizeOrders();undoStack.pop();
+  toast("Обмен не помещается: аппараты разной ширины. Увеличьте корпус или выберите пару ближе по размеру.","err",{action:{label:"Подобрать корпус",fn:openCabinet}});S.err();return false;
+ }
  normalizeOrders();
- if(p.rails.some(r=>occupancy(r.id).free<0)){
-  A.railId=sa.r;A.order=sa.o;B.railId=sb.r;B.order=sb.o;normalizeOrders();undoStack.pop();
-  toast('Обмен не помещается: аппараты разной ширины. Увеличьте корпус или выберите пару ближе по размеру.','err',{action:{label:'Подобрать корпус',fn:openCabinet}});S.err();return false}
+ resetDevWires([aUid,bUid]);
  state.ui.swapPending=null;state.ui.sel=A.uid;state.ui.selWire=null;
- emit('structure');saveSoon();S.place();
- toast('<b>Обмен:</b> '+esc(A.o.desig||'A')+' ⇄ '+esc(B.o.desig||'B'),'ok');
+ emit("structure");saveSoon();S.place();
+ toast("<b>Обмен:</b> "+esc(A.o.desig||"A")+" ⇄ "+esc(B.o.desig||"B"),"ok");
  return true}
 function setDev(u,patch,opts={}){
+ const dev=D(u);if(!dev)return;const before=widthOf(dev);
+ Object.assign(dev.o,patch);
+ if("purpose"in patch&&!("ib"in patch)&&patch.purpose in PURPOSE_IB)dev.o.ib=PURPOSE_IB[patch.purpose];
+ const after=widthOf(dev);
+ if(after!==before&&catItem(dev).mount==="din"){
+  if(occupancy(dev.railId).free<0){
+   Object.assign(dev.o,opts.revert||{});toast("Изменение ширины не помещается — отклонено","err",{action:{label:"Увеличить корпус",fn:openCabinet}});S.err();emit("device",{origin:opts.origin});return;
+  }
+  const cur=deviceSlot(dev);
+  if(!canPlaceAt(dev.railId,cur,after,[u])){
+   const near=findFreeSlot(dev.railId,after,cur,[u]);
+   if(near>=0){dev.slot=near;dev.order=near;}
+   else{let acc=0;railDevices(dev.railId).forEach(d=>{d.slot=acc;d.order=acc;acc+=widthOf(d)});}
+  }
+  resetDevWires([u]);
+ }
+ if(patch.role==="main"){P().devices.forEach(d=>{if(d.uid!==u&&d.o.role==="main")d.o.role="group"});dev.o.parent=null}
+ emit(after!==before?"structure":"device",{origin:opts.origin,uid:u});saveSoon()}){
  const dev=D(u);if(!dev)return;const before=widthOf(dev);
  Object.assign(dev.o,patch);
  if('purpose'in patch&&!('ib'in patch)&&patch.purpose in PURPOSE_IB)dev.o.ib=PURPOSE_IB[patch.purpose];
@@ -1151,7 +1310,7 @@ function buildProject(a,name){
  while(!layoutFits(cab)&&guard++<10){const bigger=CABINETS.filter(c=>c.ip>=cab.ip&&c.mount===cab.mount&&c.rows*c.perRow>cab.rows*cab.perRow).sort((x,y)=>x.rows*x.perRow-y.rows*y.perRow)[0];if(!bigger)break;cab=bigger}
  p.cabinetId=cab.id;p.rails=Array.from({length:cab.rows},(_,i)=>({id:'r'+(i+1),size:cab.perRow}));
  let ri=0,acc=0;const din=p.devices.filter(d=>catItem(d).mount==='din');
- din.forEach(d=>{const w=widthOf(d);if(acc+w>cab.perRow&&ri<cab.rows-1){ri++;acc=0}d.railId=p.rails[ri].id;d.order=acc*100;acc+=w});
+ din.forEach(d=>{const w=widthOf(d);if(acc+w>cab.perRow&&ri<cab.rows-1){ri++;acc=0}d.railId=p.rails[ri].id;d.slot=acc;d.order=acc;acc+=w});
  normalizeOrders();
  p.notes=notes;p.autoUpsized=cab.id!==a.cabinetId&&!!a.cabinetId;
  return p}
@@ -1164,7 +1323,7 @@ function validate(p){
  const main=devs.find(d=>d.o.role==='main'&&(kinds(d)==='mcb'||kinds(d)==='rcbo'||kinds(d)==='disc'));
  const cab=CABINETS.find(c=>c.id===p.cabinetId)||CABINETS[0];
  const totalModules=p.rails.reduce((s,r)=>s+r.size,0),usedModules=devs.reduce((s,d)=>s+widthOf(d),0);
- if(p.rails.some(r=>occupancy(r.id).free<0))add('overflow','err','Аппараты не помещаются в ряды','Суммарная ширина превышает ёмкость рядов. 1 модуль = 18 мм (ГОСТ IEC 60715-2021). Увеличьте корпус или перенесите аппараты.',[normRef('g60715','TH35',false)],'Откройте «Корпус и размер» и подберите ёмкость по начинке.',{type:'open-cabinet',label:'Подобрать размер'},[]);
+ if(p.rails.some(r=>occupancy(r.id).free<0||railDevices(r.id).some(d=>deviceSlot(d)+widthOf(d)>r.size)))add('overflow','err','Аппараты не помещаются в ряды','Суммарная ширина превышает ёмкость рядов. 1 модуль = 18 мм (ГОСТ IEC 60715-2021). Увеличьте корпус или перенесите аппараты.',[normRef('g60715','TH35',false)],'Откройте «Корпус и размер» и подберите ёмкость по начинке.',{type:'open-cabinet',label:'Подобрать размер'},[]);
  else ok('Компоновка: все аппараты помещаются (18 мм/мод)');
  if(!main)add('nomain','err','Нет вводного аппарата','Щит без вводного коммутационно-защитного аппарата.',[normRef('g32396','разд. 6',false),normRef('g32397','разд. 6',false)],'Добавьте вводной автомат (роль «Ввод»).',{type:'add-main',label:'Добавить вводной'},[]);
  else ok('Вводной аппарат установлен ('+(main.o.desig||'')+')');
@@ -1244,7 +1403,7 @@ function validate(p){
    add('wire-col-'+w.uid,'err','Цвет жилы не по ГОСТ Р 50462','Жила к шине '+needColor.toUpperCase()+' должна быть '+({pe:'жёлто-зелёной',blue:'синей',pen:'жёлто-зелёной с синими метками'}[needColor])+'. Сейчас: '+wcName(w.color)+'.',[normRef('g50462',needColor.toUpperCase(),false)],'Изменить цвет жилы.',{type:'fix-wire-color',label:'Цвет → '+wcName(needColor),uid:w.uid,val:needColor},[])}
   const pb=protectingBreaker(fd)||protectingBreaker(td);
   if(pb&&pb.o.amps>CS_SAFE[w.cs]){wOk=false;
-   add('wire-cs-'+w.uid,'info','Сечение под вопросом','Сечение '+fmtA(w.cs)+' мм² при автомате '+pb.o.amps+' А ('+(pb.o.desig||'')+'). Справочное соответствие — не норматив; сверьте допустимый длительный ток по ПУЭ табл. 7.1.1 (требует проверки).',[normRef('pue','табл.7.1.1',false)],'Увеличьте сечение или подтвердите расчётом.',{type:'edit-wire',label:'Открыть жилу',uid:w.uid},[])}
+   add('wire-cs-'+w.uid,'info','Сечение под вопросом','Сечение '+fmtA(w.cs)+' мм² при автомате '+pb.o.amps+' А ('+(pb.o.desig||'')+'). Ориентировочная оценка — для скрытой проводки 2,5 мм² обычно 16 А; сверьте по ПУЭ табл. 1.3.4 / СП 256 (требует проверки).',[normRef('pue','табл.7.1.1',false)],'Увеличьте сечение или подтвердите расчётом.',{type:'edit-wire',label:'Открыть жилу',uid:w.uid},[])}
  });
  if(wOk&&p.wires.length)ok('Жилы: цвета по ГОСТ Р 50462, трассы ортогональны и разведены');
  if(!p.wires.length)add('no-wires','info','Жилы не проложены','Щит собран, но соединения не заданы. Режим «Провод»: контакт → контакт, трасса под прямым углом в свободном коридоре.',[normRef('pue','7.1.36',true)],'Каждой группе нужен L, N (нижняя шина), PE (верхняя шина).',{type:'wire-mode',label:'Проложить жилу'},[]);
@@ -1299,7 +1458,7 @@ function updateChrome(){
  document.body.classList.toggle('chrome-hidden',state.ui.chromeHidden);
  document.body.classList.toggle('dock-open',state.ui.dockOpen);
  $('#dockHandle').setAttribute('aria-expanded',state.ui.dockOpen);
- $('#zoomLbl').textContent=Math.round(state.ui.zoom*100)+'%';
+ $('#zoomLbl').textContent=Math.round(state.ui.zoom*100)+'%';const zf=$('#zoomFabLbl');if(zf)zf.textContent=Math.round(state.ui.zoom*100)+'%';const sw=$('#svgWrap');if(sw)sw.classList.toggle('zoomed',state.ui.zoom>computeFit(56,40)*1.02);
  $('#topPillName').textContent=P()?P().name:'ЩитКрафт';
 }
 function computeFit(pt,pb){
@@ -1307,12 +1466,39 @@ function computeFit(pt,pb){
  const aw=wrap.clientWidth-16,ah=wrap.clientHeight-pt-pb;
  return clamp(Math.min(aw/geom.W,ah/(geom.H+52)),.3,3.4);
 }
-function setZoom(z,auto=true){
- state.ui.zoom=clamp(z,.3,4);
+let _zoomRaf=0;
+function setZoom(z,auto=true,opts={}){
+ const target=clamp(z,.3,4);
+ const wrap=$("#svgWrap"),svg=$("#facadeSvg");
+ if(!svg||!geom.W){state.ui.zoom=target;updateChrome();renderFacade();return}
  if(auto){const fn=computeFit(56,40);
-  if(state.ui.zoom>fn*1.02){state.ui.chromeHidden=true;state.ui.dockOpen=false}
-  else if(state.ui.zoom<=fn*.999){state.ui.chromeHidden=false}}
- updateChrome();renderFacade();
+  if(target>fn*1.02){state.ui.chromeHidden=true;state.ui.dockOpen=false}
+  else if(target<=fn*.999){state.ui.chromeHidden=false}}
+ const applyStep=(val,cx,cy)=>{
+  const rect=wrap.getBoundingClientRect();
+  const fx=cx!=null?(cx-rect.left):rect.width/2;
+  const fy=cy!=null?(cy-rect.top):rect.height/2;
+  const oldW=svg.getBoundingClientRect().width||((geom.W+12)*state.ui.zoom);
+  const oldH=svg.getBoundingClientRect().height||((geom.H+52)*state.ui.zoom);
+  const rx=(wrap.scrollLeft+fx)/Math.max(1,oldW);
+  const ry=(wrap.scrollTop+fy)/Math.max(1,oldH);
+  state.ui.zoom=val;
+  const nw=Math.round((geom.W+12)*val),nh=Math.round((geom.H+52)*val);
+  svg.setAttribute("width",nw);svg.setAttribute("height",nh);
+  wrap.scrollLeft=Math.max(0,rx*nw-fx);
+  wrap.scrollTop=Math.max(0,ry*nh-fy);
+  updateChrome();
+ };
+ if(_zoomRaf){cancelAnimationFrame(_zoomRaf);_zoomRaf=0}
+ if(opts.instant||Math.abs(target-state.ui.zoom)<.005){applyStep(target,opts.cx,opts.cy);return}
+ const startZ=state.ui.zoom,t0=performance.now(),dur=150;
+ const step=now=>{
+  const t=clamp((now-t0)/dur,0,1);
+  const ease=1-Math.pow(1-t,3);
+  applyStep(startZ+(target-startZ)*ease,opts.cx,opts.cy);
+  if(t<1)_zoomRaf=requestAnimationFrame(step);else _zoomRaf=0;
+ };
+ _zoomRaf=requestAnimationFrame(step);
 }
 function renderPages(){
  const f=state.ui.focus||isMobile();
@@ -1379,7 +1565,7 @@ function renderHeader(){
   const sp=state.ui.swapPending?D(state.ui.swapPending):null;
   $('#hintText').textContent=sp?('Обмен: выбран '+(sp.o.desig||catItem(sp).name)+' → тапните второй аппарат, они поменяются местами'):'Обмен: тапните первый аппарат, затем второй — содержимое щита поменяется местами';
   $('#hintText').scrollLeft=0}
- else if(state.ui.mode==='move'){hb.classList.add('on');$('#hintText').textContent='Монтаж: перетаскивайте аппараты по рейкам и между рядами · фон — панорама';$('#hintText').scrollLeft=0}
+ else if(state.ui.mode==='move'){hb.classList.add('on');$('#hintText').textContent='Монтаж: перетащите прибор в любой слот или тапните пустой слот для выбранного прибора · фон — панорама';$('#hintText').scrollLeft=0}
  else hb.classList.remove('on');
  updateChrome()}
 function renderCabChips(){
@@ -1460,14 +1646,17 @@ function renderTree(){
 /* wires page */
 function renderWires(){
  const p=P();
- let h='<div class="hint" style="margin:0 0 10px">Каждая жила отходит от своего контакта (винта). Нулевая шина N — внизу щита во всю ширину, PE — вверху. Трассы тонкие, под 90°, разводятся по разным коридорам и вертикалям. Жёлтый узел двигает трассу в любой плоскости.</div>';
+ let h='<div class="hint" style="margin:0 0 10px">Каждая жила отходит от своего контакта (винта). Нулевая шина N — внизу щита во всю ширину, PE — вверху. Трассы тонкие, под 90°, строго внутри корпуса. Жёлтый узел двигает трассу в пределах платы.</div>';
  if(!p.wires.length)h+='<div class="insp-empty"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 20v-8h8V4h8"/><circle cx="4" cy="20" r="1.6"/><circle cx="20" cy="4" r="1.6"/></svg><p>Жил пока нет.<br>Режим «Провод» → контакт → контакт.</p></div>';
  p.wires.forEach(w=>{
   const sel=state.ui.selWire===w.uid;
-  const fill=w.color==='pe'||w.color==='pen'?'repeating-linear-gradient(45deg,'+PE_Y+' 0 4px,'+PE_G+' 4px 8px)':wcHex(w.color);
-  h+='<div class="wire-card'+(sel?' sel':'')+'" data-act="wire-select" data-uid="'+w.uid+'"><span class="wc-color" style="background:'+fill+'"></span><span class="wc-info"><b>'+esc(endpointName(w.from))+' → '+esc(endpointName(w.to))+'</b><small>'+esc(wcName(w.color))+(w.label?' · '+esc(w.label):'')+((w.offX||w.offY)?' · сдвиг '+Math.round(w.offX)+','+Math.round(w.offY):'')+'</small></span><span class="wc-cs">'+fmtA(w.cs)+' мм²</span><span class="wc-actions"><button data-act="wire-swap" data-uid="'+w.uid+'" title="Поменять концы"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></svg></button><button data-act="wire-edit" data-uid="'+w.uid+'" title="Править"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button><button class="del" data-act="wire-del" data-uid="'+w.uid+'" title="Удалить"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button></span></div>'});
- $('#wiresBody').innerHTML=h;
- $('#wireCnt').textContent=p.wires.length;$('#dockWireCnt').textContent=p.wires.length}
+  const rt=geom.routes.get(w.uid);
+  const lenTxt=rt&&rt.lenMm?(" · ~"+rt.lenMm+" мм"):"";
+  const fill=w.color==="pe"||w.color==="pen"?"repeating-linear-gradient(45deg,"+PE_Y+" 0 4px,"+PE_G+" 4px 8px)":wcHex(w.color);
+  h+='<div class="wire-card'+(sel?' sel':'')+'" data-act="wire-select" data-uid="'+w.uid+'"><span class="wc-color" style="background:'+fill+'"></span><span class="wc-info"><b>'+esc(endpointName(w.from))+' → '+esc(endpointName(w.to))+'</b><small>'+esc(wcName(w.color))+(w.label?' · '+esc(w.label):'')+((w.offX||w.offY)?' · сдвиг '+Math.round(w.offX)+','+Math.round(w.offY):'')+'</small></span><span class="wc-cs">'+fmtA(w.cs)+' мм²'+lenTxt+'</span><span class="wc-actions"><button data-act="wire-swap" data-uid="'+w.uid+'" title="Поменять концы"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4"/></svg></button><button data-act="wire-edit" data-uid="'+w.uid+'" title="Править"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg></button><button class="del" data-act="wire-del" data-uid="'+w.uid+'" title="Удалить"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button></span></div>';
+ });
+ $("#wiresBody").innerHTML=h;
+ $("#wireCnt").textContent=p.wires.length;$("#dockWireCnt").textContent=p.wires.length;}
 /* inspector */
 function combo(field,val){
  const std=STD_AMPS.includes(+val);
@@ -1582,43 +1771,49 @@ function railY(r){return geom.railY0+r*geom.rowPitch}
 function devHeight(d){const k=catItem(d).kind;return k.startsWith('meter')?100:(k==='contactor'||k==='starter'||k==='psu'||k==='ups')?90:82}
 function layout(){
  const cab=cabinet(),p=P();
- const innerW=cab.perRow*MM,margin=22,W=innerW+margin*2,rowPitch=140;
- geom={W,H:0,x0:margin,innerW,rowPitch,railY0:0,devPos:new Map(),busPos:new Map(),chipPos:new Map(),routes:new Map(),laneBands:[],chipY:0};
- const buses=p.devices.filter(d=>catItem(d).kind==='busbar');
+ const innerW=cab.perRow*MM,margin=26,W=innerW+margin*2,rowPitch=158;
+ geom={W,H:0,x0:margin,innerW,rowPitch,railY0:0,topWireMin:20,botWireMax:200,bounds:{xMin:12,xMax:W-12,yMin:12,yMax:200},devPos:new Map(),busPos:new Map(),chipPos:new Map(),routes:new Map(),laneBands:[],chipY:0};
+ const buses=p.devices.filter(d=>catItem(d).kind==="busbar");
  const order={PE:0,PEN:1};
- const topBuses=buses.filter(b=>catItem(b).busType!=='N').sort((a,b)=>(order[catItem(a).busType]??2)-(order[catItem(b).busType]??2));
- const botBuses=buses.filter(b=>catItem(b).busType==='N');
+ const topBuses=buses.filter(b=>catItem(b).busType!=="N").sort((a,b)=>(order[catItem(a).busType]??2)-(order[catItem(b).busType]??2));
+ const botBuses=buses.filter(b=>catItem(b).busType==="N");
  const nScrews=busScrewCount();
- let ty=10;
- topBuses.forEach(b=>{geom.busPos.set(b.uid,{x:margin,y:ty+9,w:innerW,h:13,screws:nScrews,type:catItem(b).busType,labelY:ty+6,side:'top'});ty+=22});
- const topZone=ty+6;
- geom.railY0=topZone+8+41;
- p.rails.forEach((r,ri)=>{let acc=0;railDevices(r.id).forEach(d=>{const w=widthOf(d);const h=devHeight(d);
-  geom.devPos.set(d.uid,{x:margin+acc*MM,y:railY(ri)-h/2,w:w*MM-1.2,h,row:ri,slot:acc,overflow:acc+w>r.size+0.01});acc+=w})});
- let cursor=railY(p.rails.length-1)+86;
- const chips=p.devices.filter(d=>['door','cable'].includes(catItem(d).mount));
+ let ty=14;
+ topBuses.forEach(b=>{geom.busPos.set(b.uid,{x:margin,y:ty+8,w:innerW,h:13,screws:nScrews,type:catItem(b).busType,labelY:ty+5,side:"top"});ty+=26});
+ geom.topWireMin=ty+6;
+ geom.railY0=ty+54+41;
+ p.rails.forEach((r,ri)=>{
+  railDevices(r.id).forEach(d=>{
+   const w=widthOf(d),h=devHeight(d),sl=deviceSlot(d);
+   geom.devPos.set(d.uid,{x:margin+sl*MM,y:railY(ri)-h/2,w:w*MM-1.2,h,row:ri,slot:sl,overflow:sl+w>r.size+0.01});
+  });
+ });
+ let cursor=railY(p.rails.length-1)+94;
+ geom.botWireMax=cursor-6;
+ const chips=p.devices.filter(d=>["door","cable"].includes(catItem(d).mount));
  if(chips.length){geom.chipY=cursor;chips.forEach((d,i)=>{geom.chipPos.set(d.uid,{x:margin+6+i*88,y:cursor,w:82,h:13})});cursor+=22}
- botBuses.forEach(b=>{geom.busPos.set(b.uid,{x:margin,y:cursor+9,w:innerW,h:13,screws:nScrews,type:catItem(b).busType,labelY:cursor+6,side:'bottom'});cursor+=22});
- geom.H=cursor+12;
+ botBuses.forEach(b=>{geom.busPos.set(b.uid,{x:margin,y:cursor+9,w:innerW,h:13,screws:nScrews,type:catItem(b).busType,labelY:cursor+6,side:"bottom"});cursor+=26});
+ geom.H=cursor+16;
+ geom.bounds={xMin:12,xMax:W-12,yMin:12,yMax:geom.H-12};
  computeRoutes();
  return geom}
 function epInfo(ep,usedCount){
  const d=D(ep.uid);if(!d)return null;const it=catItem(d);
  const n=contactCount(d);
  const pole=clamp(ep.pole||0,0,n-1);
- const key=ep.uid+':'+(ep.term||'x')+':'+pole;const c=usedCount.get(key)||0;usedCount.set(key,c+1);
+ const key=ep.uid+":"+(ep.term||"x")+":"+pole;const c=usedCount.get(key)||0;usedCount.set(key,c+1);
  const dx=(c===0?0:(c%2?1:-1)*Math.ceil(c/2)*1.6);
- if(it.mount==='plate'){const b=geom.busPos.get(d.uid);if(!b)return null;
+ if(it.mount==="plate"){const b=geom.busPos.get(d.uid);if(!b)return null;
   const sx=b.x+10+(b.screws>1?pole*(b.w-20)/(b.screws-1):0);
-  const top=b.side==='top';
+  const top=b.side==="top";
   const dir=top?1:-1;
-  const base=top?b.y+b.h+14:b.y-14;
-  return{x:sx+dx,y:b.y+b.h/2,row:'bus-'+(it.busType||''),dir,base,key:'bus'+(it.busType||''),pole}}
- if(it.mount==='door'||it.mount==='cable'){const cc=geom.chipPos.get(d.uid);if(!cc)return null;return{x:cc.x+cc.w/2+dx,y:cc.y,row:'chip',dir:-1,base:cc.y-14,key:'chip',pole:0}}
+  const base=top?b.y+b.h+10:b.y-10;
+  return{x:sx+dx,y:b.y+b.h/2,row:"bus-"+(it.busType||""),dir,base,key:"bus"+(it.busType||""),pole}}
+ if(it.mount==="door"||it.mount==="cable"){const cc=geom.chipPos.get(d.uid);if(!cc)return null;return{x:cc.x+cc.w/2+dx,y:cc.y,row:"chip",dir:-1,base:cc.y-12,key:"chip",pole:0}}
  const g=geom.devPos.get(d.uid);if(!g)return null;
- const top=ep.term==='top';
+ const top=ep.term==="top";
  const sx=g.x+(pole+0.5)*g.w/n;
- return{x:sx+dx,y:top?g.y+5:g.y+g.h-5,row:g.row,dir:top?-1:1,base:railY(g.row)+(top?-56:56),key:'r'+g.row+(top?'u':'d'),pole}}
+ return{x:sx+dx,y:top?g.y+5:g.y+g.h-5,row:g.row,dir:top?-1:1,base:railY(g.row)+(top?-50:50),key:"r"+g.row+(top?"u":"d"),pole}}
 function deviceIntervals(row){const arr=[];geom.devPos.forEach(g=>{if(g.row===row)arr.push([g.x-2,g.x+g.w+2])});return arr.sort((a,b)=>a[0]-b[0])}
 function freeGapBetween(y1,y2){
  const lo=Math.min(y1,y2),hi=Math.max(y1,y2);
@@ -1632,8 +1827,22 @@ function freeGapBetween(y1,y2){
  const right=geom.x0+geom.innerW-2;
  if(right-cur>8)gaps.push([cur,right]);
  return gaps.length?gaps:null}
+function laneBounds(key){
+ const n=P().rails.length;
+ const topMin=geom.topWireMin||18,botMax=geom.botWireMax||(geom.H-18);
+ if(key==="r0u"||key==="busPE"||key==="busPEN")return[topMin,railY(0)-46];
+ if(key==="busN"||key==="chip")return[railY(n-1)+46,botMax];
+ const m=/^r(\d+)([ud])$/.exec(key);
+ if(m){
+  const i=+m[1],side=m[2];
+  if(side==="u")return i===0?[topMin,railY(0)-46]:[railY(i-1)+46,railY(i)-46];
+  return i===n-1?[railY(n-1)+46,botMax]:[railY(i)+46,railY(i+1)-46];
+ }
+ return[topMin,botMax];
+}
 function computeRoutes(){
  const p=P();const used=new Map();const reqs=[];const infos=new Map();
+ const bxMin=(geom.bounds?geom.bounds.xMin:12)+2,bxMax=(geom.bounds?geom.bounds.xMax:(geom.W-12))-2;
  p.wires.forEach(w=>{
   const a=epInfo(w.from,used),b=epInfo(w.to,used);
   if(!a||!b)return;
@@ -1644,23 +1853,32 @@ function computeRoutes(){
  });
  const groups=new Map();
  reqs.forEach(r=>{if(!groups.has(r.key))groups.set(r.key,[]);groups.get(r.key).push(r)});
- groups.forEach(list=>{list.sort((x,y)=>x.sortX-y.sortX||x.w.uid.localeCompare(y.w.uid));list.forEach((r,i)=>{r.idx=i})});
+ groups.forEach((list,key)=>{
+  list.sort((x,y)=>x.sortX-y.sortX||x.w.uid.localeCompare(y.w.uid));
+  const [lo,hi]=laneBounds(key);
+  const step=Math.min(4.5,Math.max(2.2,(hi-lo-4)/Math.max(1,list.length)));
+  list.forEach((r,i)=>{r.idx=i;r.step=step;r.lo=lo;r.hi=hi;});
+ });
  const bands=new Map();
- reqs.forEach(r=>{const y=r.base+r.dir*(r.idx*5)+(r.w.offY||0);r.y=y;
+ reqs.forEach(r=>{
+  const rawY=r.base+r.dir*(r.idx*r.step);
+  const y=clamp(rawY+(r.w.offY||0),r.lo,r.hi);
+  r.rawY=rawY;r.y=y;
   if(!bands.has(r.key))bands.set(r.key,{y0:y,y1:y});
-  const b=bands.get(r.key);b.y0=Math.min(b.y0,y);b.y1=Math.max(b.y1,y)});
+  const b=bands.get(r.key);b.y0=Math.min(b.y0,y);b.y1=Math.max(b.y1,y);
+ });
  geom.laneBands=[...bands.entries()].map(([k,b])=>({key:k,y0:b.y0-2.5,y1:b.y1+2.5}));
  const midGroups=new Map();
  p.wires.forEach(w=>{const inf=infos.get(w.uid);if(!inf)return;
   const a=inf.a,b=inf.b;
   const r0=reqs.find(r=>r.w.uid===w.uid&&r.leg===0);
   const r1=reqs.find(r=>r.w.uid===w.uid&&r.leg===1);
-  const yA=r0.y,yB=r1?r1.y:r0.y+5*r0.dir;
-  const gk=a.row+'>'+b.row+'>'+Math.round(yA)+'>'+Math.round(yB);
+  const yA=r0.y,yB=r1?r1.y:clamp(r0.y+r0.step*r0.dir,r0.lo,r0.hi);
+  const gk=a.row+">"+b.row+">"+Math.round(yA)+">"+Math.round(yB);
   if(!midGroups.has(gk))midGroups.set(gk,[]);
   midGroups.get(gk).push({w,a,b,yA,yB,prefer:(a.x+b.x)/2});
  });
- const midX=new Map();
+ const midX=new Map(),baseMidX=new Map();
  midGroups.forEach(list=>{
   list.sort((x,y)=>x.prefer-y.prefer);
   const gaps=freeGapBetween(list[0].yA,list[0].yB);
@@ -1672,7 +1890,8 @@ function computeRoutes(){
     const span=best[1]-best[0];
     base=best[0]+span*((i+1)/(list.length+1));
    }else base=m.prefer+(i-(list.length-1)/2)*4;
-   midX.set(m.w.uid,clamp(base+(m.w.offX||0),geom.x0+2,geom.x0+geom.innerW-2));
+   baseMidX.set(m.w.uid,base);
+   midX.set(m.w.uid,clamp(base+(m.w.offX||0),bxMin,bxMax));
   });
  });
  p.wires.forEach(w=>{
@@ -1680,13 +1899,17 @@ function computeRoutes(){
   const a=inf.a,b=inf.b;
   const r0=reqs.find(r=>r.w.uid===w.uid&&r.leg===0);
   const r1=reqs.find(r=>r.w.uid===w.uid&&r.leg===1);
-  const yA=r0.y,yB=r1?r1.y:r0.y+5*r0.dir;
-  const mx=midX.get(w.uid)||((a.x+b.x)/2);
+  const yA=r0.y,yB=r1?r1.y:clamp(r0.y+r0.step*r0.dir,r0.lo,r0.hi);
+  const mx=midX.get(w.uid)||clamp((a.x+b.x)/2,bxMin,bxMax);
   const pts=[[a.x,a.y],[a.x,yA],[mx,yA],[mx,yB],[b.x,yB],[b.x,b.y]];
   const clean=[];pts.forEach(pt=>{const l=clean[clean.length-1];if(!l||Math.abs(l[0]-pt[0])>.4||Math.abs(l[1]-pt[1])>.4)clean.push(pt)});
-  let d='M '+clean[0][0]+' '+clean[0][1];
-  for(let i=1;i<clean.length;i++)d+=' L '+clean[i][0]+' '+clean[i][1];
-  geom.routes.set(w.uid,{d,label:{x:(a.x+mx)/2,y:yA-4},handle:{x:mx,y:yA},pts:clean});
+  let d="M "+clean[0][0]+" "+clean[0][1];
+  let lenMm=0;
+  for(let i=1;i<clean.length;i++){
+   d+=" L "+clean[i][0]+" "+clean[i][1];
+   lenMm+=Math.abs(clean[i][0]-clean[i-1][0])+Math.abs(clean[i][1]-clean[i-1][1]);
+  }
+  geom.routes.set(w.uid,{d,label:{x:(a.x+mx)/2,y:yA-4},handle:{x:mx,y:yA},pts:clean,lenMm:Math.round(lenMm),yMin:r0.lo,yMax:r0.hi,baseY:r0.rawY,baseX:baseMidX.get(w.uid)||((a.x+b.x)/2)});
  });
 }
 /* ================= SVG ================= */
@@ -1790,47 +2013,57 @@ function svgDevice(d){
 function renderFacade(){
  const p=P(),cab=cabinet(),g=layout();
  const zoom=state.ui.zoom;
- let s='<svg id="facadeSvg" xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 '+(g.W+12)+' '+(g.H+52)+'" width="'+Math.round(g.W*zoom)+'" height="'+Math.round((g.H+52)*zoom)+'">'+svgDefs();
+ let s='<svg id="facadeSvg" xmlns="http://www.w3.org/2000/svg" viewBox="-6 -6 '+(g.W+12)+' '+(g.H+52)+'" width="'+Math.round((g.W+12)*zoom)+'" height="'+Math.round((g.H+52)*zoom)+'">'+svgDefs();
  s+='<rect x="-4" y="-4" width="'+(g.W+8)+'" height="'+(g.H+8)+'" rx="10" fill="url(#gCab)" stroke="#B9BCC2" stroke-width="1"/>';
  s+='<rect x="8" y="8" width="'+(g.W-16)+'" height="'+(g.H-16)+'" rx="4" fill="url(#gPlate)" stroke="#A9ACB2" stroke-width=".6"/>';
  [[14,14],[g.W-14,14],[14,g.H-14],[g.W-14,g.H-14]].forEach(([sx,sy])=>{s+='<circle cx="'+sx+'" cy="'+sy+'" r="3.2" fill="url(#gScrew)" stroke="#8A8D93" stroke-width=".5"/><line x1="'+(sx-2)+'" y1="'+sy+'" x2="'+(sx+2)+'" y2="'+sy+'" stroke="#6b6e74" stroke-width=".8"/>'});
  p.rails.forEach((r,ri)=>{const ry=railY(ri);
-  const dy=ry+58;if(dy<g.H-56)s+='<rect x="'+(g.x0-6)+'" y="'+dy+'" width="'+(g.innerW+12)+'" height="22" rx="2.5" fill="url(#gDuct)"/><rect x="'+(g.x0-6)+'" y="'+dy+'" width="'+(g.innerW+12)+'" height="22" rx="2.5" fill="url(#pDuctSlots)" opacity=".8"/>';
+  if(ri<p.rails.length-1){const dy=ry+68;s+='<rect x="'+(g.x0-6)+'" y="'+dy+'" width="'+(g.innerW+12)+'" height="22" rx="2.5" fill="url(#gDuct)"/><rect x="'+(g.x0-6)+'" y="'+dy+'" width="'+(g.innerW+12)+'" height="22" rx="2.5" fill="url(#pDuctSlots)" opacity=".8"/>'}
   s+='<rect class="frail" data-rail="'+r.id+'" x="'+(g.x0-4)+'" y="'+(ry-17.5)+'" width="'+(g.innerW+8)+'" height="35" rx="1.5" fill="url(#gRail)" stroke="#9DA0A6" stroke-width=".5"/>';
   for(let sx=g.x0+6;sx<g.x0+g.innerW-8;sx+=28)s+='<rect x="'+sx+'" y="'+(ry-3)+'" width="16" height="6" rx="3" fill="#8A8D93" opacity=".55"/>';
+  if(state.ui.mode==="move"){
+   const ivs=slotIntervals(r.id);
+   for(let m=0;m<r.size;m++){
+    if(!ivs.some(iv=>m>=iv.start&&m<iv.end)){
+     const sx=g.x0+m*MM+0.6,sy=ry-38;
+     s+='<rect class="free-slot" data-free-rail="'+r.id+'" data-free-slot="'+m+'" x="'+sx+'" y="'+sy+'" width="'+(MM-1.2)+'" height="76" rx="2"/>';
+     s+='<text x="'+(sx+MM/2-0.6)+'" y="'+(ry+2)+'" font-size="5" font-weight="700" fill="#FFB020" opacity=".6" text-anchor="middle" pointer-events="none" font-family="ui-monospace">'+(m+1)+'</text>';
+    }
+   }
+  }
   if(state.ui.ruler)for(let m=0;m<=r.size;m++)s+='<line x1="'+(g.x0+m*MM)+'" y1="'+(ry+19)+'" x2="'+(g.x0+m*MM)+'" y2="'+(ry+(m%5===0?24:21))+'" stroke="#9DA0A6" stroke-width=".5"/>'});
  if(state.ui.lanes&&state.ui.showWires)g.laneBands.forEach(b=>{
   s+='<rect x="'+(g.x0-4)+'" y="'+b.y0+'" width="'+(g.innerW+8)+'" height="'+Math.max(5,b.y1-b.y0)+'" rx="2.5" fill="#5AA9FF" opacity=".05"/><line x1="'+(g.x0-4)+'" y1="'+((b.y0+b.y1)/2)+'" x2="'+(g.x0+g.innerW+4)+'" y2="'+((b.y0+b.y1)/2)+'" stroke="#5AA9FF" stroke-opacity=".16" stroke-width=".5" stroke-dasharray="4 4"/>'});
- /* шины: PE/PEN сверху, N снизу — во всю ширину; рисуются до жил, чтобы жилы были видны от винта */
- p.devices.filter(d=>catItem(d).mount==='plate').forEach(b=>{s+=busSVG(b)});
+ p.devices.filter(d=>catItem(d).mount==="plate").forEach(b=>{s+=busSVG(b)});
  if(state.ui.showWires)p.wires.forEach(w=>{
   const r=g.routes.get(w.uid);if(!r)return;
   const wd=CS_W[w.cs]||1.35,sel=state.ui.selWire===w.uid;
-  const stroke=w.color==='pe'||w.color==='pen'?'url(#pPE)':wcHex(w.color);
+  const stroke=w.color==="pe"||w.color==="pen"?"url(#pPE)":wcHex(w.color);
   s+='<path d="'+r.d+'" fill="none" stroke="#000" stroke-opacity=".18" stroke-width="'+(wd+1)+'" stroke-linejoin="miter" stroke-linecap="butt" transform="translate(0,1)"/>';
   s+='<path class="wire-hit" data-wire="'+w.uid+'" d="'+r.d+'" fill="none" stroke="transparent" stroke-width="'+Math.max(10,wd+7)+'"/>';
   s+='<path class="wire-path" data-wire="'+w.uid+'" d="'+r.d+'" fill="none" stroke="'+stroke+'" stroke-width="'+wd+'" stroke-linejoin="miter" stroke-linecap="butt"/>';
-  if(w.color==='pen'){const a=r.pts[0],b=r.pts[r.pts.length-1];s+='<circle cx="'+a[0]+'" cy="'+a[1]+'" r="'+(wd*.9)+'" fill="'+N_HEX+'"/><circle cx="'+b[0]+'" cy="'+b[1]+'" r="'+(wd*.9)+'" fill="'+N_HEX+'"/>'}
-  if(state.ui.flow&&w.color!=='pe'&&w.color!=='pen')s+='<path class="wire-flow" d="'+r.d+'" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="'+Math.max(.7,wd*.35)+'" pointer-events="none"/>';
+  if(w.color==="pen"){const a=r.pts[0],b=r.pts[r.pts.length-1];s+='<circle cx="'+a[0]+'" cy="'+a[1]+'" r="'+(wd*.9)+'" fill="'+N_HEX+'"/><circle cx="'+b[0]+'" cy="'+b[1]+'" r="'+(wd*.9)+'" fill="'+N_HEX+'"/>'}
+  if(state.ui.flow&&w.color!=="pe"&&w.color!=="pen")s+='<path class="wire-flow" d="'+r.d+'" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="'+Math.max(.7,wd*.35)+'" pointer-events="none"/>';
   if(sel)s+='<path d="'+r.d+'" fill="none" stroke="#FFB020" stroke-width="'+(wd+3)+'" stroke-opacity=".28" pointer-events="none"/>';
-  r.pts.forEach((pt,i)=>{if(i===0||i===r.pts.length-1)return;s+='<circle cx="'+pt[0]+'" cy="'+pt[1]+'" r="'+Math.max(1,wd*.45)+'" fill="'+(w.color==='pe'||w.color==='pen'?PE_G:wcHex(w.color))+'" stroke="#000" stroke-opacity=".22" stroke-width=".35" pointer-events="none"/>'});
+  r.pts.forEach((pt,i)=>{if(i===0||i===r.pts.length-1)return;s+='<circle cx="'+pt[0]+'" cy="'+pt[1]+'" r="'+Math.max(1,wd*.45)+'" fill="'+(w.color==="pe"||w.color==="pen"?PE_G:wcHex(w.color))+'" stroke="#000" stroke-opacity=".22" stroke-width=".35" pointer-events="none"/>'});
   const a0=r.pts[0],b0=r.pts[r.pts.length-1];
-  s+='<circle cx="'+a0[0]+'" cy="'+a0[1]+'" r="'+Math.max(1.6,wd*.75)+'" fill="'+(w.color==='pe'||w.color==='pen'?PE_G:wcHex(w.color))+'" stroke="#fff" stroke-width=".7" pointer-events="none"/>';
-  s+='<circle cx="'+b0[0]+'" cy="'+b0[1]+'" r="'+Math.max(1.6,wd*.75)+'" fill="'+(w.color==='pe'||w.color==='pen'?PE_G:wcHex(w.color))+'" stroke="#fff" stroke-width=".7" pointer-events="none"/>';
+  s+='<circle cx="'+a0[0]+'" cy="'+a0[1]+'" r="'+Math.max(1.6,wd*.75)+'" fill="'+(w.color==="pe"||w.color==="pen"?PE_G:wcHex(w.color))+'" stroke="#fff" stroke-width=".7" pointer-events="none"/>';
+  s+='<circle cx="'+b0[0]+'" cy="'+b0[1]+'" r="'+Math.max(1.6,wd*.75)+'" fill="'+(w.color==="pe"||w.color==="pen"?PE_G:wcHex(w.color))+'" stroke="#fff" stroke-width=".7" pointer-events="none"/>';
   if(state.ui.labels)s+='<text x="'+r.label.x+'" y="'+r.label.y+'" font-size="5.4" font-weight="700" fill="#5A5D63" text-anchor="middle" font-family="'+FONT+'" pointer-events="none">'+fmtA(w.cs)+' мм²'+(w.label?' · '+esc(w.label):'')+'</text>';
-  if(sel||state.ui.mode==='wire')s+='<g class="lane-handle" data-handle="'+w.uid+'" title="Двигать трассу в любой плоскости"><rect x="'+(r.handle.x-6)+'" y="'+(r.handle.y-4)+'" width="12" height="8" rx="3" fill="#FFB020" stroke="#fff" stroke-width="1.3"/><path d="M '+(r.handle.x-2.5)+' '+r.handle.y+' h5 M '+r.handle.x+' '+(r.handle.y-2)+' v4" stroke="#221604" stroke-width=".9"/></g>'});
- p.devices.filter(d=>catItem(d).mount==='din').forEach(d=>{s+=svgDevice(d)});
- p.devices.filter(d=>['door','cable'].includes(catItem(d).mount)).forEach(d=>{
+  if(sel||state.ui.mode==="wire")s+='<g class="lane-handle" data-handle="'+w.uid+'" title="Двигать трассу внутри щита"><rect x="'+(r.handle.x-6)+'" y="'+(r.handle.y-4)+'" width="12" height="8" rx="3" fill="#FFB020" stroke="#fff" stroke-width="1.3"/><path d="M '+(r.handle.x-2.5)+' '+r.handle.y+' h5 M '+r.handle.x+' '+(r.handle.y-2)+' v4" stroke="#221604" stroke-width=".9"/></g>'});
+ p.devices.filter(d=>catItem(d).mount==="din").forEach(d=>{s+=svgDevice(d)});
+ s+='<rect id="dropGhost" visibility="hidden" rx="3" fill="rgba(62,213,152,.18)" stroke="#3ED598" stroke-width="1.8" stroke-dasharray="4 2" pointer-events="none"/>';
+ p.devices.filter(d=>["door","cable"].includes(catItem(d).mount)).forEach(d=>{
   const c=geom.chipPos.get(d.uid);if(!c)return;
   s+='<g class="fdev" data-uid="'+d.uid+'"><rect x="'+c.x+'" y="'+c.y+'" width="'+c.w+'" height="'+c.h+'" rx="3" fill="#2A2D33"/><text x="'+(c.x+c.w/2)+'" y="'+(c.y+9)+'" font-size="5.5" fill="#E8E9EB" text-anchor="middle" font-family="'+FONT+'">'+esc(d.o.desig||catItem(d).name)+'</text>'+(state.ui.sel===d.uid?'<rect x="'+(c.x-1.5)+'" y="'+(c.y-1.5)+'" width="'+(c.w+3)+'" height="'+(c.h+3)+'" rx="4" fill="none" stroke="#FFB020" stroke-width="1.6"/>':'')+'</g>'});
  if(state.ui.wirePending){const i=epInfo(state.ui.wirePending,new Map());if(i)s+='<circle class="term-dot" cx="'+i.x+'" cy="'+i.y+'" r="6.5" fill="none" stroke="#FFB020" stroke-width="1.8"/><circle cx="'+i.x+'" cy="'+i.y+'" r="2.2" fill="#FFB020"/>'}
  if(state.ui.ruler){const ry=g.H+14;
   s+='<line x1="'+g.x0+'" y1="'+ry+'" x2="'+(g.x0+g.innerW)+'" y2="'+ry+'" stroke="#8A8D93" stroke-width="1"/>';
   for(let m=0;m<=cab.perRow;m++){const x=g.x0+m*MM;s+='<line x1="'+x+'" y1="'+ry+'" x2="'+x+'" y2="'+(ry+(m%5===0?7:4))+'" stroke="#8A8D93" stroke-width="1"/>';if(m%5===0||m===cab.perRow)s+='<text x="'+x+'" y="'+(ry+17)+'" font-size="7" fill="#8A8D93" text-anchor="middle" font-family="ui-monospace">'+(m*18)+' мм</text>'}
-  s+='<text x="'+(g.x0+g.innerW/2)+'" y="'+(ry+30)+'" font-size="7.2" fill="#8A8D93" text-anchor="middle" font-family="'+FONT+'" font-weight="700">'+esc(cab.brand+' · '+cab.series+' · IP'+cab.ip)+' · шаг 18 мм · N снизу / PE сверху · трассы 90°</text>'}
- s+='</svg>';
- $('#svgWrap').innerHTML=s;
- $('#svgWrap').style.display=state.ui.view==='facade'?'':'none';
+  s+='<text x="'+(g.x0+g.innerW/2)+'" y="'+(ry+30)+'" font-size="7.2" fill="#8A8D93" text-anchor="middle" font-family="'+FONT+'" font-weight="700">'+esc(cab.brand+" · "+cab.series+" · IP"+cab.ip)+' · шаг 18 мм · N снизу / PE сверху · трассы 90°</text>'}
+ s+="</svg>";
+ $("#svgWrap").innerHTML=s;
+ $("#svgWrap").style.display=state.ui.view==="facade"?"":"none";
  renderSpecVisibility()}
 function renderSpecVisibility(){
  let sp=$('#specHost');
@@ -2045,7 +2278,7 @@ function pickCabinet(id){
  const cab=CABINETS.find(c=>c.id===id);p.cabinetId=id;
  p.rails=Array.from({length:cab.rows},(_,i)=>({id:'r'+(i+1),size:cab.perRow}));
  const din=p.devices.filter(d=>catItem(d).mount==='din');let ri=0,acc=0;
- din.forEach(d=>{const w=widthOf(d);if(acc+w>cab.perRow&&ri<cab.rows-1){ri++;acc=0}d.railId=p.rails[ri].id;d.order=acc;acc+=w});
+ din.forEach(d=>{const w=widthOf(d);if(acc+w>cab.perRow&&ri<cab.rows-1){ri++;acc=0}d.railId=p.rails[ri].id;d.slot=acc;d.order=acc;acc+=w});
  normalizeOrders();
  closeModal();emit('structure');save();
  if(p.rails.some(r=>occupancy(r.id).free<0)){toast('Корпус заменён, часть аппаратов не помещается — см. проверки','warn',{action:{label:'Подобрать размер',fn:openCabinet}});S.err()}
@@ -2106,117 +2339,204 @@ let drag=null;const pts=new Map();let lastTap={t:0,x:0,y:0};
 function svgPoint(e){const svg=$('#facadeSvg');if(!svg)return null;const pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const m=svg.getScreenCTM();if(!m)return null;return pt.matrixTransform(m.inverse())}
 function pinchDist(){const a=[...pts.values()];return Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)}
 function bindStage(){
- const wrap=$('#svgWrap');
- wrap.addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();setZoom(state.ui.zoom*(e.deltaY<0?1.12:0.9))},{passive:false});
- wrap.addEventListener('pointerdown',e=>{
-  const svg=$('#facadeSvg');if(!svg)return;
+ const wrap=$("#svgWrap");
+ const pinchCenter=()=>{const a=[...pts.values()];return{x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2}};
+ wrap.addEventListener("wheel",e=>{
+  if(!e.ctrlKey)return;e.preventDefault();
+  setZoom(state.ui.zoom*(e.deltaY<0?1.15:0.87),true,{cx:e.clientX,cy:e.clientY});
+ },{passive:false});
+ wrap.addEventListener("pointerdown",e=>{
+  const svg=$("#facadeSvg");if(!svg)return;
   pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
   try{wrap.setPointerCapture(e.pointerId)}catch(err){}
-  if(pts.size===2){drag={type:'pinch',d0:pinchDist(),z0:state.ui.zoom};e.preventDefault();return}
-  const handle=e.target.closest('[data-handle]');
-  const wireEl=e.target.closest('[data-wire]');
-  const devEl=e.target.closest('.fdev');
+  if(pts.size===2){
+   const c=pinchCenter();
+   drag={type:"pinch",d0:pinchDist(),z0:state.ui.zoom,cx:c.x,cy:c.y};
+   e.preventDefault();return;
+  }
+  const handle=e.target.closest("[data-handle]");
+  const wireEl=e.target.closest("[data-wire]");
+  const freeSlotEl=e.target.closest("[data-free-slot]");
+  const devEl=e.target.closest(".fdev");
   const sp=svgPoint(e);if(!sp)return;
-  if(handle&&state.ui.mode!=='swap'){const w=W(handle.dataset.handle);drag={type:'lane',uid:handle.dataset.handle,start:sp,startX:w?(w.offX||0):0,startY:w?(w.offY||0):0,moved:false};e.preventDefault();return}
-  if(state.ui.mode==='swap'&&devEl){
-   const u=devEl.dataset.uid;const d=D(u);if(!d)return;
-   if(catItem(d).mount!=='din'){toast('Менять местами можно аппараты на DIN-рейках','warn');drag=null;return}
-   if(!state.ui.swapPending){state.ui.swapPending=u;state.ui.sel=u;state.ui.selWire=null;S.toggle();renderHeader();renderSelBar();renderTree();renderFacade()}
-   else if(state.ui.swapPending===u){state.ui.swapPending=null;renderHeader();renderSelBar();renderTree();renderFacade()}
-   else{const a=state.ui.swapPending;state.ui.swapPending=null;if(swapDevices(a,u))S.swap();renderHeader();renderSelBar();renderTree();renderFacade()}
-   drag=null;e.preventDefault();return}
-  if(state.ui.mode==='wire'&&devEl){
-   const u=devEl.dataset.uid;const d=D(u);if(!d)return;
-   const it=catItem(d);
-   const termEl=e.target.closest('[data-term]');
-   let term,pole;
-   if(it.mount==='din'){
-    const g=geom.devPos.get(u);const n=contactCount(d);
-    if(termEl){term=termEl.dataset.term;pole=+termEl.dataset.pole||0}
-    else{term=sp.y<g.y+devHeight(d)/2?'top':'bottom';pole=clamp(Math.floor((sp.x-g.x)/(g.w/n)),0,n-1)}
-   }else{term='top';pole=termEl?(+termEl.dataset.pole||0):0}
-   if(!state.ui.wirePending){state.ui.wirePending={uid:u,term,pole};state.ui.sel=u;state.ui.selWire=null;renderHeader();renderFacade();renderSelBar();S.toggle()}
-   else if(state.ui.wirePending.uid!==u||state.ui.wirePending.term!==term||state.ui.wirePending.pole!==pole){const from=state.ui.wirePending;const to={uid:u,term,pole};state.ui.wirePending=null;renderHeader();openWireDialog(null,from,to)}
-   else{state.ui.wirePending=null;renderHeader();renderFacade()}
-   drag=null;e.preventDefault();return}
-  if(wireEl&&state.ui.mode!=='move'&&state.ui.mode!=='swap'){drag={type:'wireclick',uid:wireEl.dataset.wire,start:sp,moved:false};return}
+  if(handle&&state.ui.mode!=="swap"){
+   const w=W(handle.dataset.handle);
+   drag={type:"lane",uid:handle.dataset.handle,start:sp,startX:w?(w.offX||0):0,startY:w?(w.offY||0):0,moved:false};
+   e.preventDefault();return;
+  }
+  if(state.ui.mode==="move"&&freeSlotEl){
+   drag={type:"freeslot",rail:freeSlotEl.dataset.freeRail,slot:+freeSlotEl.dataset.freeSlot,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+   return;
+  }
+  if(state.ui.mode==="swap"&&devEl){
+   drag={type:"swapclick",uid:devEl.dataset.uid,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+   return;
+  }
+  if(state.ui.mode==="wire"&&devEl){
+   const termEl=e.target.closest("[data-term]");
+   drag={type:"wiredev",uid:devEl.dataset.uid,term:termEl?termEl.dataset.term:null,pole:termEl?(+termEl.dataset.pole||0):null,sp,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+   return;
+  }
+  if(wireEl&&state.ui.mode!=="move"&&state.ui.mode!=="swap"){
+   drag={type:"wireclick",uid:wireEl.dataset.wire,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+   return;
+  }
   if(devEl){
    const u=devEl.dataset.uid;
-   const part=e.target.closest('[data-part]');
-   if(state.ui.mode==='move'&&catItem(D(u)).mount==='din'){drag={type:'dev',uid:u,start:sp,moved:false,el:devEl};e.preventDefault();return}
-   drag={type:'devclick',uid:u,part:part?part.dataset.part:null,start:sp,moved:false};return}
-  drag={type:'pan',start:sp,lastX:e.clientX,lastY:e.clientY,moved:false}});
- wrap.addEventListener('pointermove',e=>{
+   const part=e.target.closest("[data-part]");
+   if(state.ui.mode==="move"&&catItem(D(u)).mount==="din"){
+    drag={type:"dev",uid:u,start:sp,moved:false,el:devEl};
+    e.preventDefault();return;
+   }
+   drag={type:"devclick",uid:u,part:part?part.dataset.part:null,startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+   return;
+  }
+  drag={type:"pan",startX:e.clientX,startY:e.clientY,lastX:e.clientX,lastY:e.clientY,moved:false};
+ });
+ wrap.addEventListener("pointermove",e=>{
   if(pts.has(e.pointerId))pts.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(!drag)return;
-  if(drag.type==='pinch'){if(pts.size>=2){const d=pinchDist();if(drag.d0>0)setZoom(drag.z0*(d/drag.d0))}e.preventDefault();return}
+  if(drag.type==="pinch"){
+   if(pts.size>=2){
+    const d=pinchDist(),c=pinchCenter();
+    wrap.scrollLeft-=(c.x-drag.cx);wrap.scrollTop-=(c.y-drag.cy);
+    drag.cx=c.x;drag.cy=c.y;
+    if(drag.d0>0)setZoom(drag.z0*(d/drag.d0),true,{instant:true,cx:c.x,cy:c.y});
+   }
+   e.preventDefault();return;
+  }
+  const panTypes=["pan","devclick","wireclick","swapclick","wiredev","freeslot"];
+  if(panTypes.includes(drag.type)){
+   const dist=Math.hypot(e.clientX-drag.startX,e.clientY-drag.startY);
+   if(!drag.moved&&dist>6){drag.moved=true;wrap.classList.add("panning")}
+   if(!drag.moved)return;
+   wrap.scrollLeft-=(e.clientX-drag.lastX);wrap.scrollTop-=(e.clientY-drag.lastY);
+   drag.lastX=e.clientX;drag.lastY=e.clientY;
+   e.preventDefault();return;
+  }
   const sp=svgPoint(e);if(!sp)return;
   const dx=sp.x-drag.start.x,dy=sp.y-drag.start.y;
   if(!drag.moved&&Math.hypot(dx,dy)>5)drag.moved=true;
   if(!drag.moved)return;
-  if(drag.type==='pan'){
-   wrap.scrollLeft-=(e.clientX-drag.lastX);wrap.scrollTop-=(e.clientY-drag.lastY);
-   drag.lastX=e.clientX;drag.lastY=e.clientY;e.preventDefault()}
-  else if(drag.type==='dev'){
+  if(drag.type==="dev"){
    const g0=geom.devPos.get(drag.uid);
-   drag.el.setAttribute('transform','translate('+(g0.x+dx)+','+(g0.y+dy)+')');
-   drag.el.setAttribute('opacity','.75');drag.last=sp;e.preventDefault()}
-  else if(drag.type==='lane'){
+   drag.el.setAttribute("transform","translate("+(g0.x+dx)+","+(g0.y+dy)+")");
+   drag.el.setAttribute("opacity",".75");drag.last=sp;
+   const ri=clamp(Math.round((sp.y-geom.railY0)/geom.rowPitch),0,P().rails.length-1);
+   const rail=P().rails[ri];
+   const dObj=D(drag.uid),w=widthOf(dObj),h=devHeight(dObj);
+   const slot=clamp(Math.round((sp.x-geom.x0)/MM-w/2),0,Math.max(0,rail.size-w));
+   const ok=canPlaceAt(rail.id,slot,w,[drag.uid]);
+   const ghost=$("#dropGhost");
+   if(ghost){
+    ghost.setAttribute("visibility","visible");
+    ghost.setAttribute("x",geom.x0+slot*MM);
+    ghost.setAttribute("y",railY(ri)-h/2);
+    ghost.setAttribute("width",w*MM-1.2);
+    ghost.setAttribute("height",h);
+    ghost.setAttribute("fill",ok?"rgba(62,213,152,.22)":"rgba(255,107,107,.22)");
+    ghost.setAttribute("stroke",ok?"#3ED598":"#FF6B6B");
+   }
+   e.preventDefault();return;
+  }
+  if(drag.type==="lane"){
    const w=W(drag.uid);if(!w)return;
-   w.offX=clamp(drag.startX+(sp.x-drag.start.x),-160,160);
-   w.offY=clamp(drag.startY+(sp.y-drag.start.y),-120,120);
+   const rt0=geom.routes.get(w.uid);
+   const bxMin=(geom.bounds?geom.bounds.xMin:12)+2,bxMax=(geom.bounds?geom.bounds.xMax:(geom.W-12))-2;
+   const minOffX=rt0?(bxMin-rt0.baseX):-160,maxOffX=rt0?(bxMax-rt0.baseX):160;
+   const minOffY=rt0?(rt0.yMin-rt0.baseY):-120,maxOffY=rt0?(rt0.yMax-rt0.baseY):120;
+   w.offX=clamp(drag.startX+dx,minOffX,maxOffX);
+   w.offY=clamp(drag.startY+dy,minOffY,maxOffY);
    computeRoutes();
    const r=geom.routes.get(w.uid);if(!r)return;
-   wrap.querySelectorAll('[data-wire="'+w.uid+'"]').forEach(p=>p.setAttribute('d',r.d));
+   wrap.querySelectorAll('[data-wire="'+w.uid+'"]').forEach(p=>p.setAttribute("d",r.d));
    const hd=wrap.querySelector('[data-handle="'+w.uid+'"]');
-   if(hd){hd.querySelector('rect').setAttribute('x',r.handle.x-6);hd.querySelector('rect').setAttribute('y',r.handle.y-4);
-    const pa=hd.querySelector('path');if(pa)pa.setAttribute('d','M '+(r.handle.x-2.5)+' '+r.handle.y+' h5 M '+r.handle.x+' '+(r.handle.y-2)+' v4')}
-   e.preventDefault()}});
+   if(hd){
+    hd.querySelector("rect").setAttribute("x",r.handle.x-6);
+    hd.querySelector("rect").setAttribute("y",r.handle.y-4);
+    const pa=hd.querySelector("path");
+    if(pa)pa.setAttribute("d","M "+(r.handle.x-2.5)+" "+r.handle.y+" h5 M "+r.handle.x+" "+(r.handle.y-2)+" v4");
+   }
+   e.preventDefault();
+  }
+ });
  const end=e=>{
   pts.delete(e.pointerId);
+  wrap.classList.remove("panning");
   if(!drag)return;
-  if(drag.type==='pinch'){if(pts.size<2)drag=null;return}
+  if(drag.type==="pinch"){if(pts.size<2)drag=null;return}
   const d=drag;drag=null;
-  if(d.type==='dev'&&d.moved&&d.last){
-   const g=geom;
-   const ri=clamp(Math.round((d.last.y-g.railY0)/g.rowPitch),0,P().rails.length-1);
+  const ghost=$("#dropGhost");if(ghost)ghost.setAttribute("visibility","hidden");
+  if(d.type==="dev"&&d.moved&&d.last){
+   const ri=clamp(Math.round((d.last.y-geom.railY0)/geom.rowPitch),0,P().rails.length-1);
    const rail=P().rails[ri];
    const w=widthOf(D(d.uid));
-   const slot=clamp(Math.round((d.last.x-g.x0)/MM-w/2),0,rail.size-w);
-   moveDevice(d.uid,rail.id,slot);return}
-  if(d.type==='lane'&&d.moved){renderFacade();renderWires();saveSoon();return}
-  if(d.type==='pan'&&d.moved)return;
-  if(!d.moved){
-   if(d.type==='devclick'){
-    if(d.part==='lever')toggleDevice(d.uid);
-    else if(d.part==='test')testDevice(d.uid);
-    else selectDevice(d.uid);
-    return}
-   if(d.type==='wireclick'){selectWire(d.uid);return}
-   if(d.type==='pan'){
-    const now=performance.now();
-    if(now-lastTap.t<320&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<40){
-     lastTap={t:0,x:0,y:0};
-     if(state.ui.chromeHidden)ACT.fit();else setZoom(computeFit(56,40)*2.2);
-    }else{
-     lastTap={t:now,x:e.clientX,y:e.clientY};
-     if(state.ui.wirePending||state.ui.swapPending){state.ui.wirePending=null;state.ui.swapPending=null;renderHeader();renderSelBar();renderTree();renderFacade()}
-     else if(state.ui.sel||state.ui.selWire){state.ui.sel=null;state.ui.selWire=null;emit('selection')}
-    }}}}
- wrap.addEventListener('pointerup',end);
- wrap.addEventListener('pointercancel',e=>{pts.delete(e.pointerId);if(drag&&drag.moved)renderFacade();drag=null});
- const list=$('#treeList');let tUid=null;
- list.addEventListener('dragstart',e=>{const it=e.target.closest('.titem');if(!it)return;tUid=it.dataset.uid;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',tUid);it.style.opacity='.5'});
- list.addEventListener('dragend',e=>{const it=e.target.closest('.titem');if(it)it.style.opacity='';$$('.titem').forEach(x=>x.classList.remove('dragover-top','dragover-bot'));tUid=null});
- list.addEventListener('dragover',e=>{const it=e.target.closest('.titem');if(!it||!tUid||it.dataset.uid===tUid)return;const d=D(it.dataset.uid);if(!d||catItem(d).mount!=='din')return;e.preventDefault();const r=it.getBoundingClientRect(),b=e.clientY<r.top+r.height/2;it.classList.toggle('dragover-top',b);it.classList.toggle('dragover-bot',!b)});
- list.addEventListener('dragleave',e=>{const it=e.target.closest('.titem');if(it)it.classList.remove('dragover-top','dragover-bot')});
- list.addEventListener('drop',e=>{const it=e.target.closest('.titem');if(!it||!tUid)return;e.preventDefault();const t=D(it.dataset.uid);if(!t||catItem(t).mount!=='din')return;
+   const slot=clamp(Math.round((d.last.x-geom.x0)/MM-w/2),0,Math.max(0,rail.size-w));
+   if(!moveDevice(d.uid,rail.id,slot,{exact:true}))renderFacade();
+   return;
+  }
+  if(d.type==="lane"&&d.moved){renderFacade();renderWires();saveSoon();return}
+  if(d.moved)return;
+  if(d.type==="freeslot"){
+   const selDev=D(state.ui.sel);
+   if(selDev&&catItem(selDev).mount==="din"){moveDevice(selDev.uid,d.rail,d.slot,{exact:true});}
+   else toast("Сначала выберите аппарат, затем тапните пустой слот","info",{timeout:2600});
+   return;
+  }
+  if(d.type==="swapclick"){
+   const dev=D(d.uid);if(!dev)return;
+   if(catItem(dev).mount!=="din"){toast("Менять местами можно аппараты на DIN-рейках","warn");return}
+   if(!state.ui.swapPending){state.ui.swapPending=d.uid;state.ui.sel=d.uid;state.ui.selWire=null;S.toggle();renderHeader();renderSelBar();renderTree();renderFacade()}
+   else if(state.ui.swapPending===d.uid){state.ui.swapPending=null;renderHeader();renderSelBar();renderTree();renderFacade()}
+   else{const a=state.ui.swapPending;state.ui.swapPending=null;if(swapDevices(a,d.uid))S.swap();renderHeader();renderSelBar();renderTree();renderFacade()}
+   return;
+  }
+  if(d.type==="wiredev"){
+   const dev=D(d.uid);if(!dev)return;const it=catItem(dev);
+   let term=d.term,pole=d.pole;
+   if(it.mount==="din"){
+    const g=geom.devPos.get(d.uid);const n=contactCount(dev);
+    if(!term){term=d.sp.y<g.y+devHeight(dev)/2?"top":"bottom";pole=clamp(Math.floor((d.sp.x-g.x)/(g.w/n)),0,n-1)}
+   }else{term="top";pole=pole||0}
+   if(!state.ui.wirePending){state.ui.wirePending={uid:d.uid,term,pole};state.ui.sel=d.uid;state.ui.selWire=null;renderHeader();renderFacade();renderSelBar();S.toggle()}
+   else if(state.ui.wirePending.uid!==d.uid||state.ui.wirePending.term!==term||state.ui.wirePending.pole!==pole){const from=state.ui.wirePending;const to={uid:d.uid,term,pole};state.ui.wirePending=null;renderHeader();openWireDialog(null,from,to)}
+   else{state.ui.wirePending=null;renderHeader();renderFacade()}
+   return;
+  }
+  if(d.type==="devclick"){
+   if(d.part==="lever")toggleDevice(d.uid);
+   else if(d.part==="test")testDevice(d.uid);
+   else selectDevice(d.uid);
+   return;
+  }
+  if(d.type==="wireclick"){selectWire(d.uid);return}
+  if(d.type==="pan"){
+   const now=performance.now();
+   if(now-lastTap.t<320&&Math.hypot(e.clientX-lastTap.x,e.clientY-lastTap.y)<40){
+    lastTap={t:0,x:0,y:0};
+    if(state.ui.chromeHidden)ACT.fit();else setZoom(computeFit(56,40)*2.2,true,{cx:e.clientX,cy:e.clientY});
+   }else{
+    lastTap={t:now,x:e.clientX,y:e.clientY};
+    if(state.ui.wirePending||state.ui.swapPending){state.ui.wirePending=null;state.ui.swapPending=null;renderHeader();renderSelBar();renderTree();renderFacade()}
+    else if(state.ui.sel||state.ui.selWire){state.ui.sel=null;state.ui.selWire=null;emit("selection")}
+   }
+  }
+ };
+ wrap.addEventListener("pointerup",end);
+ wrap.addEventListener("pointercancel",e=>{pts.delete(e.pointerId);wrap.classList.remove("panning");if(drag&&drag.moved)renderFacade();drag=null});
+ const list=$("#treeList");let tUid=null;
+ list.addEventListener("dragstart",e=>{const it=e.target.closest(".titem");if(!it)return;tUid=it.dataset.uid;e.dataTransfer.effectAllowed="move";e.dataTransfer.setData("text/plain",tUid);it.style.opacity=".5"});
+ list.addEventListener("dragend",e=>{const it=e.target.closest(".titem");if(it)it.style.opacity="";$$(".titem").forEach(x=>x.classList.remove("dragover-top","dragover-bot"));tUid=null});
+ list.addEventListener("dragover",e=>{const it=e.target.closest(".titem");if(!it||!tUid||it.dataset.uid===tUid)return;const d=D(it.dataset.uid);if(!d||catItem(d).mount!=="din")return;e.preventDefault();const r=it.getBoundingClientRect(),b=e.clientY<r.top+r.height/2;it.classList.toggle("dragover-top",b);it.classList.toggle("dragover-bot",!b)});
+ list.addEventListener("dragleave",e=>{const it=e.target.closest(".titem");if(it)it.classList.remove("dragover-top","dragover-bot")});
+ list.addEventListener("drop",e=>{const it=e.target.closest(".titem");if(!it||!tUid)return;e.preventDefault();const t=D(it.dataset.uid);if(!t||catItem(t).mount!=="din")return;
   if(e.altKey||e.shiftKey){swapDevices(tUid,t.uid);tUid=null;return}
   const r=it.getBoundingClientRect(),b=e.clientY<r.top+r.height/2;moveDevice(tUid,t.railId,deviceSlot(t)+(b?0:widthOf(t)));tUid=null});
- const chips=$('#railRow');
- chips.addEventListener('dragover',e=>{const c=e.target.closest('[data-drop-rail]');if(c&&tUid){e.preventDefault();c.classList.add('droptarget')}});
- chips.addEventListener('dragleave',e=>{const c=e.target.closest('[data-drop-rail]');if(c)c.classList.remove('droptarget')});
- chips.addEventListener('drop',e=>{const c=e.target.closest('[data-drop-rail]');if(c&&tUid){e.preventDefault();c.classList.remove('droptarget');const rail=railsOf(P()).find(r=>r.id===c.dataset.dropRail);moveDevice(tUid,rail.id,rail.size);tUid=null}})}
+ const chips=$("#railRow");
+ chips.addEventListener("dragover",e=>{const c=e.target.closest("[data-drop-rail]");if(c&&tUid){e.preventDefault();c.classList.add("droptarget")}});
+ chips.addEventListener("dragleave",e=>{const c=e.target.closest("[data-drop-rail]");if(c)c.classList.remove("droptarget")});
+ chips.addEventListener("drop",e=>{const c=e.target.closest("[data-drop-rail]");if(c&&tUid){e.preventDefault();c.classList.remove("droptarget");const rail=railsOf(P()).find(r=>r.id===c.dataset.dropRail);moveDevice(tUid,rail.id,rail.size);tUid=null}});
+}
 /* actions */
 const ACT={
  'view-set':el=>{state.ui.view=el.dataset.view;renderHeader();renderFacade();closeMenus()},
@@ -2296,7 +2616,18 @@ const ACT={
  'dev-del':el=>removeDevices([el.dataset.uid]),
  'dev-focus':el=>selectDevice(el.dataset.uid,true),
  'dev-toggle':el=>toggleDevice(el.dataset.uid),
- 'dev-move':el=>{const d=D(state.ui.sel);if(!d||catItem(d).mount!=='din')return;const slot=deviceSlot(d)+(+el.dataset.dir),r=railOf(d);if(slot<0||slot+widthOf(d)>r.size){toast('Край ряда — смените ряд или перетащите в режиме «Монтаж»','info',{timeout:2600});return}moveDevice(d.uid,d.railId,slot)},
+ 'dev-move':el=>{
+ const d=D(state.ui.sel);if(!d||catItem(d).mount!=="din")return;
+ const cur=deviceSlot(d),dir=+el.dataset.dir,w=widthOf(d),r=railOf(d);
+ if(canPlaceAt(d.railId,cur+dir,w,[d.uid])){moveDevice(d.uid,d.railId,cur+dir,{exact:true});return}
+ for(let s=cur+dir*2;s>=0&&s+w<=r.size;s+=dir){
+  if(canPlaceAt(d.railId,s,w,[d.uid])){moveDevice(d.uid,d.railId,s,{exact:true});return}
+ }
+ const ds=railDevices(d.railId);
+ const nb=dir>0?ds.find(x=>x.uid!==d.uid&&deviceSlot(x)>=cur+w):ds.slice().reverse().find(x=>x.uid!==d.uid&&deviceSlot(x)+widthOf(x)<=cur);
+ if(nb){swapDevices(d.uid,nb.uid);return}
+ toast("Край ряда — смените ряд или перетащите в режиме «Монтаж»","info",{timeout:2600});
+},
  'bulk-toggle':(el,e)=>{e.stopPropagation();const u=el.dataset.uid,i=state.ui.bulk.indexOf(u);if(el.checked&&i<0)state.ui.bulk.push(u);if(!el.checked&&i>=0)state.ui.bulk.splice(i,1);renderTree()},
  'bulk-del':()=>{if(state.ui.bulk.length)removeDevices([...state.ui.bulk])},
  'bulk-clear':()=>{state.ui.bulk=[];renderTree()},
@@ -2353,7 +2684,7 @@ document.addEventListener('input',e=>{
   if(key==='rail'){const rail=railsOf(P()).find(r=>r.id===v);if(!rail)return;
    if(catItem(d).mount==='comb'){d.railId=v;emit('structure');return}
    if(!fitsAt(rail,d)){toast('В ряду не хватает места','err',{action:{label:'Увеличить корпус',fn:openCabinet}});S.err();renderInspector();return}
-   moveDevice(d.uid,v,rail.size);renderInspector();return}
+   moveDevice(d.uid,v,deviceSlot(d));renderInspector();return}
   if(key==='parent'&&v!=='main'&&isDescendant(v,d.uid)){toast('Нельзя подключить к самому себе','err');renderInspector();return}
   const rev={};rev[key]=d.o[key];
   setDev(d.uid,{[key]:v},{origin:'inspector',revert:rev});
